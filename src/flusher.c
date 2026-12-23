@@ -83,11 +83,10 @@ struct flusher *create_flusher(const char *fifo_prefix,
 struct flush_request {
   uint8_t kind;
   uint64_t id;
-  uint64_t time;
+  union flush_request_arguments arguments;
 };
 
 struct flush_xattr {
-  uint8_t version;
   char boot_id[36];
   uint64_t timestamp;
   uint32_t pid;
@@ -102,10 +101,9 @@ struct flush_request *get_request(const char *path, pid_t pid,
   }
 
   struct flush_xattr xattr = {};
-  uint8_t wire_xattr[sizeof xattr.version + sizeof xattr.boot_id +
-                     sizeof xattr.timestamp + sizeof xattr.pid +
-                     sizeof xattr.request.kind + sizeof xattr.request.id +
-                     sizeof xattr.request.time];
+  uint8_t wire_xattr[sizeof xattr.boot_id + sizeof xattr.timestamp +
+                     sizeof xattr.pid + sizeof xattr.request.kind +
+                     sizeof xattr.request.id];
 
   ssize_t wire_xattr_size =
       getxattr(path, "user.klunok.flush", wire_xattr, sizeof wire_xattr);
@@ -115,11 +113,6 @@ struct flush_request *get_request(const char *path, pid_t pid,
   }
 
   size_t i = 0;
-  xattr.version = wire_xattr[i++];
-
-  if (xattr.version != 1) {
-    return NULL;
-  }
 
   for (size_t k = i; i < k + sizeof xattr.boot_id; ++i) {
     xattr.boot_id[i - k] = wire_xattr[i];
@@ -160,7 +153,7 @@ struct flush_request *get_request(const char *path, pid_t pid,
 
   xattr.request.kind = wire_xattr[i++];
 
-  if (xattr.request.kind > ping) {
+  if (xattr.request.kind > drop_from_queue) {
     return NULL;
   }
 
@@ -168,20 +161,28 @@ struct flush_request *get_request(const char *path, pid_t pid,
     xattr.request.id <<= 8;
     xattr.request.id += wire_xattr[i];
   }
-  for (size_t k = i; i < k + sizeof xattr.request.time; ++i) {
-    xattr.request.time <<= 8;
-    xattr.request.time += wire_xattr[i];
-  }
 
   if (xattr.request.kind == bypass_queue_with_timestamp) {
-    time_t request_time = xattr.request.time;
+    uint8_t wire_arguments[sizeof xattr.request.arguments.time];
 
-    if (request_time < 0 || (uint64_t)request_time != xattr.request.time ||
-        !localtime(&request_time)) {
+    ssize_t arguments_size = getxattr(path, "user.klunok.flush.arguments",
+                                      &wire_arguments, sizeof wire_arguments);
+
+    if (arguments_size != (ssize_t)sizeof wire_arguments) {
       return NULL;
     }
-  } else if (xattr.request.time != 0) {
-    return NULL;
+
+    for (size_t k = 0; k < sizeof xattr.request.arguments.time; ++k) {
+      xattr.request.arguments.time <<= 8;
+      xattr.request.arguments.time += wire_arguments[k];
+    }
+
+    time_t time = xattr.request.arguments.time;
+
+    if (time < 0 || (uint64_t)time != xattr.request.arguments.time ||
+        !localtime(&time)) {
+      return NULL;
+    }
   }
 
   add_with_metadata(path, xattr.timestamp, flusher->path_timestamps, trace);
@@ -201,7 +202,9 @@ enum flush_kind get_kind(struct flush_request *request) {
   return request->kind;
 }
 
-uint64_t get_time(struct flush_request *request) { return request->time; }
+union flush_request_arguments get_arguments(struct flush_request *request) {
+  return request->arguments;
+}
 
 void acknowledge(const struct flush_request *request, pid_t pid,
                  struct flusher *flusher, struct trace *trace) {
@@ -244,11 +247,10 @@ void acknowledge(const struct flush_request *request, pid_t pid,
     flusher->last_pid_fd = fd;
   }
 
-  uint8_t response[9];
-  response[0] = 1;
-  write_u64(request->id, response + 1);
+  uint8_t response[sizeof request->id];
+  write_u64(request->id, response);
 
-  /* No looping here, sizeof id is less than PIPE_BUF */
+  /* No looping here, sizeof response is less than PIPE_BUF */
   if (write(flusher->last_pid_fd, &response, sizeof response) < 0 &&
       errno == EPIPE) {
     flusher->last_pid = 0;
@@ -256,6 +258,20 @@ void acknowledge(const struct flush_request *request, pid_t pid,
     if (flusher->last_pid_fd >= 0) {
       close(flusher->last_pid_fd);
       flusher->last_pid_fd = -1;
+    }
+  }
+
+  if (request->kind == ping) {
+    uint8_t kind_codes = 31 /*0b00011111*/;
+
+    if (write(flusher->last_pid_fd, &kind_codes, sizeof kind_codes) < 0 &&
+        errno == EPIPE) {
+      flusher->last_pid = 0;
+
+      if (flusher->last_pid_fd >= 0) {
+        close(flusher->last_pid_fd);
+        flusher->last_pid_fd = -1;
+      }
     }
   }
 }

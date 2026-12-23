@@ -4,11 +4,15 @@
 #include <sys/types.h>
 
 enum flush_kind {
+  ping,
   bypass_queue,
   bypass_queue_with_timestamp,
   add_to_queue,
   drop_from_queue,
-  ping,
+};
+
+union flush_request_arguments {
+  uint64_t time;
 };
 
 struct trace;
@@ -25,7 +29,7 @@ struct flush_request *get_request(const char *path, pid_t pid,
 enum flush_kind get_kind(struct flush_request *request)
     __attribute__((pure, nonnull, warn_unused_result));
 
-uint64_t get_time(struct flush_request *request)
+union flush_request_arguments get_arguments(struct flush_request *request)
     __attribute__((pure, nonnull, warn_unused_result));
 
 void acknowledge(const struct flush_request *request, pid_t pid,

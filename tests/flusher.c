@@ -12,14 +12,12 @@
 #include <sys/xattr.h>
 #include <unistd.h>
 
-int set_flush_xattr(const char *path, uint8_t version, const char *boot_id,
-                    uint64_t timestamp, uint8_t kind, uint64_t id,
-                    uint64_t time) {
-  uint8_t xattr[2 * sizeof(uint8_t) + BOOT_ID_SIZE + 3 * sizeof(uint64_t) +
-                sizeof(uint32_t)];
+int set_flush_xattr(const char *path, const char *boot_id, uint64_t timestamp,
+                    uint8_t kind, uint64_t id) {
+  uint8_t xattr[BOOT_ID_SIZE + sizeof(uint64_t) + sizeof(uint32_t) +
+                sizeof(uint8_t) + sizeof(uint64_t)];
   size_t i = 0;
 
-  xattr[i++] = version;
   memcpy(xattr + i, boot_id, BOOT_ID_SIZE);
   i += BOOT_ID_SIZE;
 
@@ -27,7 +25,6 @@ int set_flush_xattr(const char *path, uint8_t version, const char *boot_id,
   i += write_u32(getpid(), xattr + i);
   xattr[i++] = kind;
   i += write_u64(id, xattr + i);
-  i += write_u64(time, xattr + i);
 
   assert(i == sizeof xattr);
 
@@ -56,9 +53,8 @@ void read_boot_id(char *boot_id) {
 }
 
 void assert_acknowledgement(int fd, uint64_t id) {
-  uint8_t expected[sizeof(uint8_t) + sizeof id];
-  expected[0] = 1;
-  write_u64(id, expected + 1);
+  uint8_t expected[sizeof id];
+  write_u64(id, expected);
 
   uint8_t response[2 * sizeof expected];
   assert(read(fd, response, sizeof response) == sizeof expected);
@@ -94,8 +90,8 @@ void test_flusher(struct trace *trace) {
   memcpy(wrong_boot_id, boot_id, sizeof wrong_boot_id);
   wrong_boot_id[0] = wrong_boot_id[0] == '0' ? '1' : '0';
 
-  if (set_flush_xattr(path, 1, wrong_boot_id, UINT64_MAX - 2,
-                      bypass_queue_with_timestamp, 11, 22)) {
+  if (set_flush_xattr(path, wrong_boot_id, UINT64_MAX - 2,
+                      bypass_queue_with_timestamp, 11)) {
     free_flusher(flusher);
     exit(77);
   }
@@ -117,16 +113,23 @@ void test_flusher(struct trace *trace) {
       open(acknowledgement_path_string, O_RDONLY | O_NONBLOCK);
   assert(acknowledgement_fd >= 0);
 
-  assert(!set_flush_xattr(path, 1, boot_id, UINT64_MAX - 2,
-                          bypass_queue_with_timestamp, 11, 22));
+  assert(!set_flush_xattr(path, boot_id, UINT64_MAX - 2,
+                          bypass_queue_with_timestamp, 11));
+
+  uint8_t arguments[sizeof(uint64_t)] = {};
+  assert(!setxattr(path, "user.klunok.flush.arguments", arguments,
+                   sizeof arguments, 0));
+
   struct flusher *disabled = create_flusher(NULL, 1, trace);
   assert(!get_request(path, getpid(), disabled, trace));
   assert(ok(trace));
   free_flusher(disabled);
+
   struct flush_request *request = get_request(path, getpid(), flusher, trace);
   assert(ok(trace));
   assert(request);
-  assert(get_time(request) == 22);
+  assert(get_kind(request) == bypass_queue_with_timestamp);
+  assert(get_arguments(request).time == 0);
 
   acknowledge(request, getpid(), flusher, trace);
   assert(ok(trace));
@@ -137,12 +140,11 @@ void test_flusher(struct trace *trace) {
   assert(!get_request(path, getpid(), flusher, trace));
   assert(ok(trace));
 
-  assert(!set_flush_xattr(path, 1, boot_id, UINT64_MAX - 1,
-                          bypass_queue_with_timestamp, 33, 44));
+  assert(!set_flush_xattr(path, boot_id, UINT64_MAX - 1,
+                          bypass_queue_with_timestamp, 33));
   request = get_request(path, getpid(), flusher, trace);
   assert(ok(trace));
   assert(request);
-  assert(get_time(request) == 44);
 
   acknowledge(request, getpid(), flusher, trace);
   assert(ok(trace));
@@ -150,25 +152,15 @@ void test_flusher(struct trace *trace) {
 
   free(request);
 
-  assert(!set_flush_xattr(path, 2, boot_id, UINT64_MAX,
-                          bypass_queue_with_timestamp, 55, 66));
+  assert(!set_flush_xattr(path, boot_id, UINT64_MAX, 30, 55));
   assert(!get_request(path, getpid(), flusher, trace));
   assert(ok(trace));
 
-  assert(!set_flush_xattr(path, 1, boot_id, UINT64_MAX,
-                          bypass_queue_with_timestamp, 55, UINT64_MAX));
-  assert(!get_request(path, getpid(), flusher, trace));
-  assert(ok(trace));
-
-  assert(!set_flush_xattr(path, 1, boot_id, UINT64_MAX, 10, 55, 0));
-  assert(!get_request(path, getpid(), flusher, trace));
-  assert(ok(trace));
-
-  assert(!set_flush_xattr(path, 1, boot_id, UINT64_MAX, bypass_queue, 55, 0));
+  assert(!set_flush_xattr(path, boot_id, UINT64_MAX, bypass_queue, 55));
   request = get_request(path, getpid(), flusher, trace);
   assert(ok(trace));
   assert(request);
-  assert(get_time(request) == 0);
+  assert(get_kind(request) == bypass_queue);
   free(request);
 
   assert(!close(acknowledgement_fd));

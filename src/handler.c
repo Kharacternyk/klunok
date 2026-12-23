@@ -485,8 +485,9 @@ void handle_close_write(pid_t pid, int fd, struct handler *handler,
   if (request && (get_kind(request) == bypass_queue ||
                   get_kind(request) == bypass_queue_with_timestamp)) {
     store(file_path,
-          get_kind(request) == bypass_queue_with_timestamp ? get_time(request)
-                                                           : time(NULL),
+          get_kind(request) == bypass_queue_with_timestamp
+              ? get_arguments(request).time
+              : time(NULL),
           handler, trace);
   }
 
