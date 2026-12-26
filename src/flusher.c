@@ -247,31 +247,22 @@ void acknowledge(const struct flush_request *request, pid_t pid,
     flusher->last_pid_fd = fd;
   }
 
-  uint8_t response[sizeof request->id];
+  size_t response_size = sizeof request->id;
+  uint8_t response[sizeof request->id + 1];
   write_u64(request->id, response);
 
-  /* No looping here, sizeof response is less than PIPE_BUF */
-  if (write(flusher->last_pid_fd, &response, sizeof response) < 0 &&
+  if (request->kind == ping) {
+    response[response_size++] = 31 /*0b00011111*/;
+  }
+
+  /* No looping here, response_size is less than PIPE_BUF */
+  if (write(flusher->last_pid_fd, &response, response_size) < 0 &&
       errno == EPIPE) {
     flusher->last_pid = 0;
 
     if (flusher->last_pid_fd >= 0) {
       close(flusher->last_pid_fd);
       flusher->last_pid_fd = -1;
-    }
-  }
-
-  if (request->kind == ping) {
-    uint8_t kind_codes = 31 /*0b00011111*/;
-
-    if (write(flusher->last_pid_fd, &kind_codes, sizeof kind_codes) < 0 &&
-        errno == EPIPE) {
-      flusher->last_pid = 0;
-
-      if (flusher->last_pid_fd >= 0) {
-        close(flusher->last_pid_fd);
-        flusher->last_pid_fd = -1;
-      }
     }
   }
 }
